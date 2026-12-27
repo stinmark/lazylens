@@ -16,15 +16,21 @@ INCIDENT_INPUT = json.dumps(
     [
         {
             "url": "https://slow.example",
+            "ip": "203.0.113.10",
             "status": 200,
             "latency_ms": 820,
+            "tech": ["Cloudflare", "Next.js"],
+            "redirects": 2,
+            "final_url": "https://www.slow.example/landing",
             "ok": False,
             "error": "latency 820ms exceeds 500ms",
         },
         {
             "url": "https://down.example",
+            "ip": "",
             "status": 0,
             "latency_ms": 12,
+            "tech": [],
             "ok": False,
             "error": "dial tcp: no such host",
         },
@@ -68,17 +74,109 @@ def test_incident_report(streams) -> None:
     stdin.write(INCIDENT_INPUT)
     stdin.seek(0)
 
-    code = cli.run([], stdin=stdin, stdout=stdout, stderr=stderr)
+    code = cli.run(["--no-geo"], stdin=stdin, stdout=stdout, stderr=stderr)
 
     assert code == 1
     report = stdout.getvalue()
     assert "# PulsePipe Health Digest" in report
     assert "## Incident Summary (2 affected)" in report
     assert "`https://slow.example`" in report
-    assert "status: 200; latency: 820ms; latency 820ms exceeds 500ms" in report
+    assert "ip: 203.0.113.10" in report
+    assert "location: unavailable" in report
+    assert "status: 200; latency: 820ms" in report
+    assert "tech: Cloudflare, Next.js" in report
+    assert "redirects: 2" in report
+    assert "final_url: `https://www.slow.example/landing`" in report
+    assert "issue: latency 820ms exceeds 500ms" in report
     assert "`https://down.example`" in report
-    assert "status: no response; latency: 12ms; dial tcp: no such host" in report
+    assert "ip: unknown" in report
+    assert "status: no response; latency: 12ms" in report
+    assert "tech: none detected" in report
+    assert "issue: dial tcp: no such host" in report
     assert stderr.getvalue() == ""
+
+
+def test_healthy_target_details_shown(streams) -> None:
+    stdin, stdout, stderr = streams
+    stdin.write(json.dumps([{
+        "url": "https://github.com",
+        "ip": "140.82.112.3",
+        "status": 200,
+        "latency_ms": 42,
+        "tech": ["Cloudflare", "Next.js"],
+        "redirects": 1,
+        "final_url": "https://github.com/",
+        "ok": True,
+        "error": "",
+    }]))
+    stdin.seek(0)
+
+    code = cli.run(["--no-geo"], stdin=stdin, stdout=stdout, stderr=stderr)
+
+    assert code == 0
+    report = stdout.getvalue()
+    assert "All systems healthy." in report
+    assert "## Healthy Targets (1)" in report
+    assert report.index("## Healthy Targets (1)") < report.index("All systems healthy.")
+    assert "`https://github.com`" in report
+    assert "ip: 140.82.112.3" in report
+    assert "status: 200; latency: 42ms" in report
+    assert "tech: Cloudflare, Next.js" in report
+    assert "redirects: 1" in report
+    assert "final_url: `https://github.com/`" in report
+    assert "state: healthy" in report
+    assert "## Incident Summary" not in report
+    assert stderr.getvalue() == ""
+
+
+def test_mixed_healthy_and_incident_report(streams) -> None:
+    stdin, stdout, stderr = streams
+    payload = json.loads(INCIDENT_INPUT)
+    payload.append({
+        "url": "https://ok.example",
+        "ip": "1.2.3.4",
+        "status": 200,
+        "latency_ms": 20,
+        "tech": [],
+        "redirects": 0,
+        "final_url": "https://ok.example",
+        "ok": True,
+        "error": "",
+    })
+    stdin.write(json.dumps(payload))
+    stdin.seek(0)
+
+    code = cli.run(["--no-geo"], stdin=stdin, stdout=stdout, stderr=stderr)
+
+    assert code == 1
+    report = stdout.getvalue()
+    assert "## Incident Summary (2 affected)" in report
+    assert "## Healthy Targets (1)" in report
+    assert "All systems healthy." not in report
+    assert "state: healthy" in report
+
+
+def test_no_redirect_lines_when_zero(streams) -> None:
+    stdin, stdout, stderr = streams
+    stdin.write(json.dumps([{
+        "url": "https://down.example",
+        "ip": "",
+        "status": 503,
+        "latency_ms": 12,
+        "tech": [],
+        "redirects": 0,
+        "final_url": "https://down.example",
+        "ok": False,
+        "error": "HTTP 503",
+    }]))
+    stdin.seek(0)
+
+    code = cli.run(["--no-geo"], stdin=stdin, stdout=stdout, stderr=stderr)
+
+    assert code == 1
+    report = stdout.getvalue()
+    assert "redirects:" not in report
+    assert "final_url:" not in report
 
 
 def test_input_file(streams, tmp_path) -> None:
@@ -86,7 +184,7 @@ def test_input_file(streams, tmp_path) -> None:
     path = tmp_path / "incidents.json"
     path.write_text(INCIDENT_INPUT, encoding="utf-8")
 
-    code = cli.run(["--input", str(path)], stdin=io.StringIO(""), stdout=stdout, stderr=stderr)
+    code = cli.run(["--input", str(path), "--no-geo"], stdin=io.StringIO(""), stdout=stdout, stderr=stderr)
 
     assert code == 1
     assert "https://down.example" in stdout.getvalue()
@@ -106,7 +204,7 @@ def test_webhook_delivery(streams, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cli.urllib.request, "urlopen", fake_urlopen)
 
     code = cli.run(
-        ["--webhook", "https://hooks.example/incidents"],
+        ["--webhook", "https://hooks.example/incidents", "--no-geo"],
         stdin=stdin,
         stdout=stdout,
         stderr=stderr,
@@ -192,6 +290,67 @@ def test_webhook_failure(streams, monkeypatch: pytest.MonkeyPatch, error: Except
     assert "All systems healthy." in stdout.getvalue()
 
 
+def test_geoip_lookup_included_in_report(streams, monkeypatch: pytest.MonkeyPatch) -> None:
+    stdin, stdout, stderr = streams
+    stdin.write(INCIDENT_INPUT)
+    stdin.seek(0)
+
+    def fake_urlopen(request, timeout=10):
+        assert timeout == 2
+        assert request.full_url == "http://ip-api.com/json/203.0.113.10?fields=status,country,city,isp"
+        payload = json.dumps(
+            {"status": "success", "country": "United States", "city": "San Francisco", "isp": "Example ISP"}
+        ).encode("utf-8")
+        response = FakeResponse(status=200)
+        response.read = lambda: payload  # type: ignore[attr-defined]
+        return response
+
+    monkeypatch.setattr(cli.urllib.request, "urlopen", fake_urlopen)
+
+    code = cli.run([], stdin=stdin, stdout=stdout, stderr=stderr)
+
+    assert code == 1
+    report = stdout.getvalue()
+    assert "location: San Francisco, United States - Example ISP" in report
+    assert "ip: 203.0.113.10" in report
+    assert stderr.getvalue() == ""
+
+
+def test_no_geo_flag_skips_lookup(streams, monkeypatch: pytest.MonkeyPatch) -> None:
+    stdin, stdout, stderr = streams
+    stdin.write(INCIDENT_INPUT)
+    stdin.seek(0)
+
+    def fail_if_called(_request, timeout=10):
+        raise AssertionError("geoip lookup should not be called when --no-geo is set")
+
+    monkeypatch.setattr(cli.urllib.request, "urlopen", fail_if_called)
+
+    code = cli.run(["--no-geo"], stdin=stdin, stdout=stdout, stderr=stderr)
+
+    assert code == 1
+    assert "location: unavailable" in stdout.getvalue()
+    assert stderr.getvalue() == ""
+
+
+def test_geoip_failure_is_graceful(streams, monkeypatch: pytest.MonkeyPatch) -> None:
+    stdin, stdout, stderr = streams
+    stdin.write(INCIDENT_INPUT)
+    stdin.seek(0)
+
+    def failing_urlopen(_request, timeout=10):
+        raise urllib.error.URLError("timed out")
+
+    monkeypatch.setattr(cli.urllib.request, "urlopen", failing_urlopen)
+
+    code = cli.run([], stdin=stdin, stdout=stdout, stderr=stderr)
+
+    assert code == 1
+    report = stdout.getvalue()
+    assert "location: unavailable" in report
+    assert "geoip lookup skipped for 203.0.113.10" in stderr.getvalue()
+
+
 def test_version(streams) -> None:
     _, stdout, stderr = streams
     code = cli.run(["--version"], stdin=io.StringIO(""), stdout=stdout, stderr=stderr)
@@ -200,7 +359,44 @@ def test_version(streams) -> None:
     assert stderr.getvalue() == ""
 
 
-@pytest.mark.parametrize("raw", ["", "not json", "{}"])
+def test_no_data_on_stdin(streams) -> None:
+    stdin, stdout, stderr = streams
+    stdin.write("")
+    stdin.seek(0)
+
+    code = cli.run([], stdin=stdin, stdout=stdout, stderr=stderr)
+
+    assert code == 0
+    assert "All systems healthy." in stdout.getvalue()
+    assert stderr.getvalue().strip() == "digestbot: no incident data received on stdin; nothing to report"
+
+
+def test_terminal_stdin_reports_no_data(streams) -> None:
+    class TerminalStdin(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    _, stdout, stderr = streams
+    code = cli.run([], stdin=TerminalStdin(), stdout=stdout, stderr=stderr)
+
+    assert code == 0
+    assert "All systems healthy." in stdout.getvalue()
+    assert "no incident data received on stdin; nothing to report" in stderr.getvalue()
+
+
+def test_missing_input_file(streams, tmp_path) -> None:
+    _, stdout, stderr = streams
+    missing = tmp_path / "does-not-exist.json"
+
+    code = cli.run(["--input", str(missing)], stdin=io.StringIO(""), stdout=stdout, stderr=stderr)
+
+    assert code == 0
+    assert "All systems healthy." in stdout.getvalue()
+    assert "input file not found" in stderr.getvalue()
+    assert "nothing to report" in stderr.getvalue()
+
+
+@pytest.mark.parametrize("raw", ["not json", "{}"])
 def test_invalid_json_input(streams, raw: str) -> None:
     stdin, stdout, stderr = streams
     stdin.write(raw)

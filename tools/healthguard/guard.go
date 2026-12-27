@@ -8,11 +8,15 @@ import (
 
 // Target is the shared JSON contract between tools in the pipeline.
 type Target struct {
-	URL       string `json:"url"`
-	Status    int    `json:"status"`
-	LatencyMS int64  `json:"latency_ms"`
-	OK        bool   `json:"ok"`
-	Error     string `json:"error"`
+	URL       string   `json:"url"`
+	IP        string   `json:"ip"`
+	Status    int      `json:"status"`
+	LatencyMS int64    `json:"latency_ms"`
+	Tech      []string `json:"tech"`
+	Redirects int      `json:"redirects"`
+	FinalURL  string   `json:"final_url"`
+	OK        bool     `json:"ok"`
+	Error     string   `json:"error"`
 }
 
 // Thresholds defines the health criteria applied to each target.

@@ -64,6 +64,15 @@ func TestCheckSuccess(t *testing.T) {
 	if result.Error != "" {
 		t.Errorf("expected empty error, got %q", result.Error)
 	}
+	if result.IP == "" {
+		t.Error("expected resolved IP for local server")
+	}
+	if result.Tech == nil {
+		t.Error("expected non-nil tech slice")
+	}
+	if len(result.Tech) != 0 {
+		t.Errorf("expected empty tech slice, got %v", result.Tech)
+	}
 }
 
 func TestCheckHTTPError(t *testing.T) {
@@ -82,6 +91,12 @@ func TestCheckHTTPError(t *testing.T) {
 	if result.Error != "HTTP 503" {
 		t.Errorf("error = %q, want %q", result.Error, "HTTP 503")
 	}
+	if result.IP == "" {
+		t.Error("expected resolved IP on HTTP error response")
+	}
+	if result.Tech == nil || len(result.Tech) != 0 {
+		t.Errorf("expected empty tech slice on plain 503, got %v", result.Tech)
+	}
 }
 
 func TestCheckTimeout(t *testing.T) {
@@ -99,6 +114,9 @@ func TestCheckTimeout(t *testing.T) {
 	if result.Error == "" {
 		t.Error("expected an error message on timeout")
 	}
+	if result.Tech == nil {
+		t.Error("expected non-nil tech slice on timeout")
+	}
 }
 
 func TestCheckConnectionFailure(t *testing.T) {
@@ -112,6 +130,120 @@ func TestCheckConnectionFailure(t *testing.T) {
 	}
 	if result.Error == "" {
 		t.Error("expected an error message on connection failure")
+	}
+	if result.Tech == nil {
+		t.Error("expected non-nil tech slice on connection failure")
+	}
+}
+
+func TestDetectTech(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Server", "cloudflare")
+		w.Header().Set("CF-Ray", "abc123-LAX")
+		w.Header().Set("X-Powered-By", "Next.js")
+		w.Header().Set("X-Vercel-Id", "iad1::xyz")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("<html><script id=\"__NEXT_DATA__\" type=\"application/json\">{}</script></html>"))
+	}))
+	defer server.Close()
+
+	result := Check(context.Background(), server.URL, server.Client())
+	if !result.OK {
+		t.Fatalf("unexpected error: %q", result.Error)
+	}
+	want := []string{"Cloudflare", "Vercel", "Next.js"}
+	if strings.Join(result.Tech, ",") != strings.Join(want, ",") {
+		t.Errorf("tech = %v, want %v", result.Tech, want)
+	}
+	if result.IP == "" {
+		t.Error("expected resolved IP")
+	}
+}
+
+func TestDetectTechWordPressBody(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Server", "nginx")
+		w.Header().Set("X-Powered-By", "PHP/8.2")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("<link rel='stylesheet' href='/wp-content/themes/x/style.css'>"))
+	}))
+	defer server.Close()
+
+	result := Check(context.Background(), server.URL, server.Client())
+	want := []string{"nginx", "PHP", "WordPress"}
+	if strings.Join(result.Tech, ",") != strings.Join(want, ",") {
+		t.Errorf("tech = %v, want %v", result.Tech, want)
+	}
+}
+
+func TestCheckRedirects(t *testing.T) {
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/start":
+			w.Header().Set("Location", server.URL+"/mid")
+			w.WriteHeader(http.StatusFound)
+		case "/mid":
+			w.Header().Set("Location", server.URL+"/end")
+			w.WriteHeader(http.StatusMovedPermanently)
+		case "/end":
+			w.Header().Set("Server", "nginx")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("ok"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	result := Check(context.Background(), server.URL+"/start", server.Client())
+	if !result.OK {
+		t.Fatalf("expected OK after redirects, got error %q", result.Error)
+	}
+	if result.Redirects != 2 {
+		t.Errorf("redirects = %d, want 2", result.Redirects)
+	}
+	if result.FinalURL != server.URL+"/end" {
+		t.Errorf("final_url = %q, want %q", result.FinalURL, server.URL+"/end")
+	}
+	if result.Status != http.StatusOK {
+		t.Errorf("status = %d, want 200", result.Status)
+	}
+	if result.IP == "" {
+		t.Error("expected resolved IP")
+	}
+	if strings.Join(result.Tech, ",") != "nginx" {
+		t.Errorf("tech = %v, want [nginx]", result.Tech)
+	}
+}
+
+func TestCheckRedirectLoopDoesNotCrash(t *testing.T) {
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", server.URL+"/loop")
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer server.Close()
+
+	result := Check(context.Background(), server.URL+"/loop", server.Client())
+	if result.OK {
+		t.Error("expected OK=false on redirect loop")
+	}
+	if result.Error == "" {
+		t.Error("expected an error message on redirect loop")
+	}
+	if result.Redirects != maxRedirects {
+		t.Errorf("redirects = %d, want %d", result.Redirects, maxRedirects)
+	}
+	if result.FinalURL != server.URL+"/loop" {
+		t.Errorf("final_url = %q, want %q", result.FinalURL, server.URL+"/loop")
+	}
+}
+
+func TestResolveIPInvalidHost(t *testing.T) {
+	ip := resolveIP(context.Background(), "https://invalid.invalid/")
+	if ip != "" {
+		t.Errorf("expected empty IP for invalid host, got %q", ip)
 	}
 }
 
@@ -134,6 +266,11 @@ func TestCheckAllPreservesOrder(t *testing.T) {
 	}
 	if results[1].URL != second.URL || results[1].OK || results[1].Status != http.StatusNotFound {
 		t.Errorf("unexpected second result: %+v", results[1])
+	}
+	for i, r := range results {
+		if r.Tech == nil {
+			t.Errorf("result %d: tech should be non-nil empty slice", i)
+		}
 	}
 }
 
@@ -185,8 +322,20 @@ func TestRunCLISources(t *testing.T) {
 				t.Fatal("expected at least one result")
 			}
 			for _, r := range results {
-				if r.LatencyMS < 0 || r.Status == 0 && r.Error == "" {
+				if r.LatencyMS < 0 || (r.Status == 0 && r.Error == "") {
 					t.Errorf("malformed result: %+v", r)
+				}
+				if r.Tech == nil {
+					t.Errorf("tech should be non-nil (empty slice), got nil for %s", r.URL)
+				}
+				if r.Redirects < 0 || r.FinalURL == "" {
+					t.Errorf("missing redirect metadata: %+v", r)
+				}
+				// IP should be populated for local httptest targets.
+				if strings.Contains(r.URL, "127.0.0.1") || strings.Contains(r.URL, "localhost") {
+					if r.IP == "" {
+						t.Errorf("expected IP for local target %s", r.URL)
+					}
 				}
 			}
 		})

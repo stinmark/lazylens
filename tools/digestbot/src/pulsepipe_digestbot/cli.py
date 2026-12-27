@@ -11,9 +11,11 @@ import urllib.error
 import urllib.request
 
 from . import __version__
-from .report import format_report, parse_results
+from .report import TargetResult, format_report, parse_results
 
 WEBHOOK_TIMEOUT = 10
+GEOIP_TIMEOUT = 2
+GEOIP_URL = "http://ip-api.com/json/{ip}?fields=status,country,city,isp"
 
 
 class _ArgumentParser(argparse.ArgumentParser):
@@ -41,6 +43,11 @@ def build_parser(stderr: TextIO | None = None) -> argparse.ArgumentParser:
     parser.add_argument(
         "--webhook",
         help='URL to POST {"content": "<markdown>"} to (default: WEBHOOK_URL)',
+    )
+    parser.add_argument(
+        "--no-geo",
+        action="store_true",
+        help="disable external GeoIP lookups (useful offline or in isolated tests)",
     )
     parser.add_argument(
         "--version",
@@ -71,6 +78,64 @@ def deliver_webhook(webhook: str, content: str, stderr: TextIO) -> bool:
     return True
 
 
+def lookup_geoip(ip: str, stderr: TextIO) -> str:
+    """Resolve an IP to "City, Country - ISP" using ip-api.com.
+
+    Returns an empty string on any lookup failure (network, timeout, rate limit,
+    or malformed response) so report generation remains offline-safe.
+    """
+    url = GEOIP_URL.format(ip=ip)
+    request = urllib.request.Request(url, headers={"Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=GEOIP_TIMEOUT) as response:
+            body = response.read().decode("utf-8", errors="replace")
+        data = json.loads(body)
+    except (urllib.error.URLError, OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+        print(f"digestbot: geoip lookup skipped for {ip}: {exc}", file=stderr)
+        return ""
+    if not isinstance(data, dict) or data.get("status") != "success":
+        return ""
+    city = _clean_text(data.get("city"))
+    country = _clean_text(data.get("country"))
+    isp = _clean_text(data.get("isp"))
+    location = ", ".join(part for part in (city, country) if part)
+    if location and isp:
+        return f"{location} - {isp}"
+    return location or isp
+
+
+def resolve_locations(results: Sequence[TargetResult], enabled: bool, stderr: TextIO) -> dict[str, str]:
+    if not enabled:
+        return {}
+    locations: dict[str, str] = {}
+    for target in results:
+        ip = (target.ip or "").strip()
+        if not ip or ip in locations:
+            continue
+        locations[ip] = lookup_geoip(ip, stderr)
+    return locations
+
+
+def _stdin_is_terminal(stdin: TextIO) -> bool:
+    try:
+        return stdin.isatty()
+    except (AttributeError, OSError):
+        return False
+
+
+def _no_data(reason: str, stdout: TextIO, stderr: TextIO) -> int:
+    """Report a clean, non-alerting result when no input data is available."""
+    print(f"digestbot: {reason}; nothing to report", file=stderr)
+    print(format_report([]), end="", file=stdout)
+    return 0
+
+
+def _clean_text(value: object) -> str:
+    if value is None:
+        return ""
+    return " ".join(str(value).split())
+
+
 def run(
     argv: Sequence[str] | None = None,
     stdin: TextIO | None = None,
@@ -86,24 +151,39 @@ def run(
         print(__version__, file=stdout)
         return 0
 
+    if not args.input and _stdin_is_terminal(stdin):
+        return _no_data("no incident data received on stdin", stdout, stderr)
+
     try:
         if args.input:
             with open(args.input, encoding="utf-8") as handle:
                 raw = handle.read()
         else:
             raw = stdin.read()
+    except FileNotFoundError:
+        return _no_data(f"input file not found: '{args.input}'", stdout, stderr)
+    except OSError as exc:
+        print(f"digestbot: cannot read input '{args.input}': {exc}", file=stderr)
+        return 1
+
+    if not raw.strip():
+        source = f"input file '{args.input}' is empty" if args.input else "no incident data received on stdin"
+        return _no_data(source, stdout, stderr)
+
+    try:
         results = parse_results(raw)
-    except (OSError, ValueError) as exc:
+    except ValueError as exc:
         print(f"digestbot: {exc}", file=stderr)
         return 1
 
-    report = format_report(results)
+    locations = resolve_locations(results, enabled=not args.no_geo, stderr=stderr)
+    report = format_report(results, locations=locations)
     print(report, end="", file=stdout)
 
     webhook = args.webhook or os.environ.get("WEBHOOK_URL")
     if webhook and not deliver_webhook(webhook, report, stderr):
         return 1
-    return 1 if results else 0
+    return 1 if any(not r.ok or r.error.strip() for r in results) else 0
 
 
 def main() -> int:
