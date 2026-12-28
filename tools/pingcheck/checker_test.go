@@ -67,6 +67,15 @@ func TestCheckSuccess(t *testing.T) {
 	if result.IP == "" {
 		t.Error("expected resolved IP for local server")
 	}
+	if result.FinalURL != server.URL || result.Redirects != 0 {
+		t.Errorf("final_url=%q redirects=%d, want %q/0", result.FinalURL, result.Redirects, server.URL)
+	}
+	if result.TLSDaysLeft != -1 {
+		t.Errorf("tls_days_left = %d, want -1 for plain HTTP", result.TLSDaysLeft)
+	}
+	if result.CDN != "" || result.CDNLocation != "" {
+		t.Errorf("unexpected CDN %q/%q", result.CDN, result.CDNLocation)
+	}
 	if result.Tech == nil {
 		t.Error("expected non-nil tech slice")
 	}
@@ -94,6 +103,9 @@ func TestCheckHTTPError(t *testing.T) {
 	if result.IP == "" {
 		t.Error("expected resolved IP on HTTP error response")
 	}
+	if result.TLSDaysLeft != -1 {
+		t.Errorf("tls_days_left = %d, want -1 on HTTP error response", result.TLSDaysLeft)
+	}
 	if result.Tech == nil || len(result.Tech) != 0 {
 		t.Errorf("expected empty tech slice on plain 503, got %v", result.Tech)
 	}
@@ -114,6 +126,9 @@ func TestCheckTimeout(t *testing.T) {
 	if result.Error == "" {
 		t.Error("expected an error message on timeout")
 	}
+	if result.TLSDaysLeft != -1 {
+		t.Errorf("tls_days_left = %d, want -1 on timeout", result.TLSDaysLeft)
+	}
 	if result.Tech == nil {
 		t.Error("expected non-nil tech slice on timeout")
 	}
@@ -131,8 +146,63 @@ func TestCheckConnectionFailure(t *testing.T) {
 	if result.Error == "" {
 		t.Error("expected an error message on connection failure")
 	}
+	if result.TLSDaysLeft != -1 {
+		t.Errorf("tls_days_left = %d, want -1 on connection failure", result.TLSDaysLeft)
+	}
 	if result.Tech == nil {
 		t.Error("expected non-nil tech slice on connection failure")
+	}
+}
+
+func TestCheckJSONContract(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redirect" {
+			w.Header().Set("Location", "/final")
+			w.WriteHeader(http.StatusFound)
+			return
+		}
+		w.Header().Set("CF-Ray", "8f1a2b3c4d5e-NBO")
+		w.Header().Set("Server", "nginx")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer server.Close()
+
+	result := Check(context.Background(), server.URL+"/redirect", server.Client())
+	encoded, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(encoded, &got); err != nil {
+		t.Fatal(err)
+	}
+	wantKeys := []string{
+		"url", "final_url", "ip", "status", "latency_ms", "redirects",
+		"tls_days_left", "cdn", "cdn_location", "tech", "ok", "error",
+	}
+	if len(got) != len(wantKeys) {
+		t.Errorf("got %d JSON keys, want %d: %v", len(got), len(wantKeys), got)
+	}
+	for _, key := range wantKeys {
+		if _, ok := got[key]; !ok {
+			t.Errorf("missing JSON key %q", key)
+		}
+	}
+	if got["url"] != server.URL+"/redirect" || got["final_url"] != server.URL+"/final" {
+		t.Errorf("unexpected url/final_url: %v", got)
+	}
+	if got["redirects"] != float64(1) || got["tls_days_left"] == float64(-1) {
+		t.Errorf("unexpected redirects/tls_days_left: %v", got)
+	}
+	if got["cdn"] != "Cloudflare" || got["cdn_location"] != "NBO" {
+		t.Errorf("unexpected cdn/cdn_location: %v", got)
+	}
+	if tech, ok := got["tech"].([]any); !ok || len(tech) != 1 || tech[0] != "nginx" {
+		t.Errorf("expected tech [nginx], got %v", got["tech"])
+	}
+	if got["ip"] == "" || got["ok"] != true || got["error"] != "" {
+		t.Errorf("unexpected ip/ok/error: %v", got)
 	}
 }
 
@@ -151,12 +221,74 @@ func TestDetectTech(t *testing.T) {
 	if !result.OK {
 		t.Fatalf("unexpected error: %q", result.Error)
 	}
-	want := []string{"Cloudflare", "Vercel", "Next.js"}
+	want := []string{"Next.js"}
 	if strings.Join(result.Tech, ",") != strings.Join(want, ",") {
 		t.Errorf("tech = %v, want %v", result.Tech, want)
 	}
+	if result.CDN != "Cloudflare" || result.CDNLocation != "LAX" {
+		t.Errorf("cdn=%q location=%q, want Cloudflare/LAX", result.CDN, result.CDNLocation)
+	}
 	if result.IP == "" {
 		t.Error("expected resolved IP")
+	}
+}
+
+func TestDetectCDN(t *testing.T) {
+	cases := []struct {
+		name         string
+		headers      http.Header
+		wantCDN      string
+		wantLocation string
+	}{
+		{"cloudflare", http.Header{"Cf-Ray": []string{"8f1a2b3c4d5e-NBO"}}, "Cloudflare", "NBO"},
+		{"cloudfront pop", http.Header{"X-Amz-Cf-Id": []string{"abc"}, "X-Amz-Cf-Pop": []string{"NBO50-P1"}}, "CloudFront", "NBO"},
+		{"cloudfront id only", http.Header{"X-Amz-Cf-Id": []string{"abc"}}, "CloudFront", ""},
+		{"fastly", http.Header{"X-Served-By": []string{"cache-jnb1234-JNB"}}, "Fastly", "JNB"},
+		{"vercel", http.Header{"X-Vercel-Id": []string{"cpt1::iad1::abc"}}, "Vercel", "cpt1"},
+		{"akamai header", http.Header{"X-Akamai-Transformed": []string{"1"}}, "Akamai", ""},
+		{"akamai server", http.Header{"Server": []string{"AkamaiGHost"}}, "Akamai", ""},
+		{"none", http.Header{"Server": []string{"nginx"}}, "", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cdn, location := detectCDN(tc.headers)
+			if cdn != tc.wantCDN || location != tc.wantLocation {
+				t.Errorf("detectCDN() = (%q, %q), want (%q, %q)", cdn, location, tc.wantCDN, tc.wantLocation)
+			}
+		})
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("CF-Ray", "abc123-NBO")
+		w.Header().Set("Server", "nginx")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	result := Check(context.Background(), server.URL, server.Client())
+	if result.CDN != "Cloudflare" || result.CDNLocation != "NBO" {
+		t.Errorf("result cdn=%q location=%q, want Cloudflare/NBO", result.CDN, result.CDNLocation)
+	}
+	if strings.Join(result.Tech, ",") != "nginx" {
+		t.Errorf("tech = %v, want [nginx]", result.Tech)
+	}
+}
+
+func TestCheckTLSDaysLeft(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("CF-Ray", "abc123-LAX")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	result := Check(context.Background(), server.URL, server.Client())
+	if !result.OK {
+		t.Fatalf("expected OK on TLS server, got error %q", result.Error)
+	}
+	if result.TLSDaysLeft < 0 {
+		t.Errorf("tls_days_left = %d, want >= 0 for valid TLS cert", result.TLSDaysLeft)
+	}
+	if result.IP == "" || result.FinalURL != server.URL {
+		t.Errorf("missing IP or final_url: %+v", result)
 	}
 }
 
@@ -237,6 +369,9 @@ func TestCheckRedirectLoopDoesNotCrash(t *testing.T) {
 	}
 	if result.FinalURL != server.URL+"/loop" {
 		t.Errorf("final_url = %q, want %q", result.FinalURL, server.URL+"/loop")
+	}
+	if result.TLSDaysLeft != -1 {
+		t.Errorf("tls_days_left = %d, want -1 on failed connection", result.TLSDaysLeft)
 	}
 }
 
@@ -330,6 +465,9 @@ func TestRunCLISources(t *testing.T) {
 				}
 				if r.Redirects < 0 || r.FinalURL == "" {
 					t.Errorf("missing redirect metadata: %+v", r)
+				}
+				if r.TLSDaysLeft != -1 || r.CDN != "" || r.CDNLocation != "" {
+					t.Errorf("unexpected tls/cdn metadata on plain HTTP: %+v", r)
 				}
 				// IP should be populated for local httptest targets.
 				if strings.Contains(r.URL, "127.0.0.1") || strings.Contains(r.URL, "localhost") {

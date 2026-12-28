@@ -16,20 +16,28 @@ INCIDENT_INPUT = json.dumps(
     [
         {
             "url": "https://slow.example",
+            "final_url": "https://www.slow.example/landing",
             "ip": "203.0.113.10",
             "status": 200,
             "latency_ms": 820,
-            "tech": ["Cloudflare", "Next.js"],
             "redirects": 2,
-            "final_url": "https://www.slow.example/landing",
+            "tls_days_left": 64,
+            "cdn": "Cloudflare",
+            "cdn_location": "NBO",
+            "tech": ["Next.js"],
             "ok": False,
             "error": "latency 820ms exceeds 500ms",
         },
         {
             "url": "https://down.example",
+            "final_url": "https://down.example",
             "ip": "",
             "status": 0,
             "latency_ms": 12,
+            "redirects": 0,
+            "tls_days_left": -1,
+            "cdn": "",
+            "cdn_location": "",
             "tech": [],
             "ok": False,
             "error": "dial tcp: no such host",
@@ -83,8 +91,10 @@ def test_incident_report(streams) -> None:
     assert "`https://slow.example`" in report
     assert "ip: 203.0.113.10" in report
     assert "location: unavailable" in report
+    assert "cdn: Cloudflare (NBO)" in report
     assert "status: 200; latency: 820ms" in report
-    assert "tech: Cloudflare, Next.js" in report
+    assert "tls_days_left: 64" in report
+    assert "tech: Next.js" in report
     assert "redirects: 2" in report
     assert "final_url: `https://www.slow.example/landing`" in report
     assert "issue: latency 820ms exceeds 500ms" in report
@@ -92,6 +102,8 @@ def test_incident_report(streams) -> None:
     assert "ip: unknown" in report
     assert "status: no response; latency: 12ms" in report
     assert "tech: none detected" in report
+    assert "cdn:" not in report.split("`https://down.example`")[1]
+    assert "tls_days_left:" not in report.split("`https://down.example`")[1]
     assert "issue: dial tcp: no such host" in report
     assert stderr.getvalue() == ""
 
@@ -100,12 +112,15 @@ def test_healthy_target_details_shown(streams) -> None:
     stdin, stdout, stderr = streams
     stdin.write(json.dumps([{
         "url": "https://github.com",
+        "final_url": "https://github.com/",
         "ip": "140.82.112.3",
         "status": 200,
         "latency_ms": 42,
-        "tech": ["Cloudflare", "Next.js"],
         "redirects": 1,
-        "final_url": "https://github.com/",
+        "tls_days_left": 120,
+        "cdn": "Cloudflare",
+        "cdn_location": "NBO",
+        "tech": ["Next.js"],
         "ok": True,
         "error": "",
     }]))
@@ -120,8 +135,10 @@ def test_healthy_target_details_shown(streams) -> None:
     assert report.index("## Healthy Targets (1)") < report.index("All systems healthy.")
     assert "`https://github.com`" in report
     assert "ip: 140.82.112.3" in report
+    assert "cdn: Cloudflare (NBO)" in report
     assert "status: 200; latency: 42ms" in report
-    assert "tech: Cloudflare, Next.js" in report
+    assert "tls_days_left: 120" in report
+    assert "tech: Next.js" in report
     assert "redirects: 1" in report
     assert "final_url: `https://github.com/`" in report
     assert "state: healthy" in report
@@ -134,12 +151,15 @@ def test_mixed_healthy_and_incident_report(streams) -> None:
     payload = json.loads(INCIDENT_INPUT)
     payload.append({
         "url": "https://ok.example",
+        "final_url": "https://ok.example",
         "ip": "1.2.3.4",
         "status": 200,
         "latency_ms": 20,
-        "tech": [],
         "redirects": 0,
-        "final_url": "https://ok.example",
+        "tls_days_left": -1,
+        "cdn": "",
+        "cdn_location": "",
+        "tech": [],
         "ok": True,
         "error": "",
     })
@@ -160,12 +180,15 @@ def test_no_redirect_lines_when_zero(streams) -> None:
     stdin, stdout, stderr = streams
     stdin.write(json.dumps([{
         "url": "https://down.example",
+        "final_url": "https://down.example",
         "ip": "",
         "status": 503,
         "latency_ms": 12,
-        "tech": [],
         "redirects": 0,
-        "final_url": "https://down.example",
+        "tls_days_left": -1,
+        "cdn": "",
+        "cdn_location": "",
+        "tech": [],
         "ok": False,
         "error": "HTTP 503",
     }]))
@@ -177,6 +200,67 @@ def test_no_redirect_lines_when_zero(streams) -> None:
     report = stdout.getvalue()
     assert "redirects:" not in report
     assert "final_url:" not in report
+
+
+def test_cdn_without_edge_and_tls_omitted_when_negative(streams) -> None:
+    stdin, stdout, stderr = streams
+    stdin.write(json.dumps([{
+        "url": "https://akamai.example",
+        "final_url": "https://akamai.example",
+        "ip": "203.0.113.20",
+        "status": 404,
+        "latency_ms": 35,
+        "redirects": 0,
+        "tls_days_left": -1,
+        "cdn": "Akamai",
+        "cdn_location": "",
+        "tech": ["nginx"],
+        "ok": False,
+        "error": "HTTP 404",
+    }]))
+    stdin.seek(0)
+
+    code = cli.run(["--no-geo"], stdin=stdin, stdout=stdout, stderr=stderr)
+
+    assert code == 1
+    report = stdout.getvalue()
+    assert "cdn: Akamai" in report
+    assert "cdn: Akamai ()" not in report
+    assert "tls_days_left:" not in report
+
+
+def test_parse_results_full_contract() -> None:
+    from pulsepipe_digestbot.report import parse_results
+
+    payload = [{
+        "url": "https://example.com",
+        "final_url": "https://www.example.com",
+        "ip": "93.184.216.34",
+        "status": 200,
+        "latency_ms": 142,
+        "redirects": 1,
+        "tls_days_left": 64,
+        "cdn": "Cloudflare",
+        "cdn_location": "NBO",
+        "tech": ["Next.js"],
+        "ok": True,
+        "error": "",
+    }]
+    results = parse_results(json.dumps(payload))
+    assert len(results) == 1
+    target = results[0]
+    assert target.url == "https://example.com"
+    assert target.final_url == "https://www.example.com"
+    assert target.ip == "93.184.216.34"
+    assert target.status == 200
+    assert target.latency_ms == 142
+    assert target.redirects == 1
+    assert target.tls_days_left == 64
+    assert target.cdn == "Cloudflare"
+    assert target.cdn_location == "NBO"
+    assert target.tech == ["Next.js"]
+    assert target.ok is True
+    assert target.error == ""
 
 
 def test_input_file(streams, tmp_path) -> None:
@@ -349,6 +433,22 @@ def test_geoip_failure_is_graceful(streams, monkeypatch: pytest.MonkeyPatch) -> 
     report = stdout.getvalue()
     assert "location: unavailable" in report
     assert "geoip lookup skipped for 203.0.113.10" in stderr.getvalue()
+
+
+def test_geoip_rate_limit_is_graceful(streams, monkeypatch: pytest.MonkeyPatch) -> None:
+    stdin, stdout, stderr = streams
+    stdin.write(INCIDENT_INPUT)
+    stdin.seek(0)
+
+    response = FakeResponse(status=200)
+    response.read = lambda: json.dumps({"status": "fail", "message": "rate limited"}).encode("utf-8")  # type: ignore[attr-defined]
+    monkeypatch.setattr(cli.urllib.request, "urlopen", lambda _request, timeout=2: response)
+
+    code = cli.run([], stdin=stdin, stdout=stdout, stderr=stderr)
+
+    assert code == 1
+    assert "location: unavailable" in stdout.getvalue()
+    assert stderr.getvalue() == ""
 
 
 def test_version(streams) -> None:

@@ -10,15 +10,15 @@ import (
 )
 
 const healthyJSON = `[
-  {"url": "https://alpha.example", "ip": "93.184.216.34", "status": 200, "latency_ms": 42, "tech": ["nginx"], "redirects": 0, "final_url": "https://alpha.example", "ok": true, "error": ""},
-  {"url": "https://beta.example", "ip": "93.184.216.35", "status": 200, "latency_ms": 500, "tech": [], "redirects": 1, "final_url": "https://www.beta.example", "ok": true, "error": ""}
+  {"url": "https://alpha.example", "final_url": "https://alpha.example", "ip": "93.184.216.34", "status": 200, "latency_ms": 42, "redirects": 0, "tls_days_left": 90, "cdn": "Cloudflare", "cdn_location": "NBO", "tech": ["nginx"], "ok": true, "error": ""},
+  {"url": "https://beta.example", "final_url": "https://www.beta.example", "ip": "93.184.216.35", "status": 200, "latency_ms": 500, "redirects": 1, "tls_days_left": 10, "cdn": "CloudFront", "cdn_location": "JNB", "tech": [], "ok": true, "error": ""}
 ]`
 
 const mixedJSON = `[
-  {"url": "https://healthy.example", "ip": "1.1.1.1", "status": 200, "latency_ms": 100, "tech": [], "redirects": 0, "final_url": "https://healthy.example", "ok": true, "error": ""},
-  {"url": "https://slow.example", "ip": "2.2.2.2", "status": 200, "latency_ms": 820, "tech": ["Cloudflare", "Next.js"], "redirects": 2, "final_url": "https://www.slow.example", "ok": true, "error": ""},
-  {"url": "https://failing.example", "ip": "3.3.3.3", "status": 503, "latency_ms": 50, "tech": ["nginx"], "redirects": 0, "final_url": "https://failing.example", "ok": false, "error": "HTTP 503"},
-  {"url": "https://offline.example", "ip": "", "status": 0, "latency_ms": 12, "tech": [], "redirects": 0, "final_url": "", "ok": false, "error": "dial tcp: no such host"}
+  {"url": "https://healthy.example", "final_url": "https://healthy.example", "ip": "1.1.1.1", "status": 200, "latency_ms": 100, "redirects": 0, "tls_days_left": 200, "cdn": "", "cdn_location": "", "tech": [], "ok": true, "error": ""},
+  {"url": "https://slow.example", "final_url": "https://www.slow.example", "ip": "2.2.2.2", "status": 200, "latency_ms": 820, "redirects": 2, "tls_days_left": 14, "cdn": "Cloudflare", "cdn_location": "NBO", "tech": ["Next.js"], "ok": true, "error": ""},
+  {"url": "https://failing.example", "final_url": "https://failing.example", "ip": "3.3.3.3", "status": 503, "latency_ms": 50, "redirects": 0, "tls_days_left": 30, "cdn": "Akamai", "cdn_location": "", "tech": ["nginx"], "ok": false, "error": "HTTP 503"},
+  {"url": "https://offline.example", "final_url": "", "ip": "", "status": 0, "latency_ms": 12, "redirects": 0, "tls_days_left": -1, "cdn": "", "cdn_location": "", "tech": [], "ok": false, "error": "dial tcp: no such host"}
 ]`
 
 func TestFilterHealthy(t *testing.T) {
@@ -44,11 +44,14 @@ func TestFilterSlow(t *testing.T) {
 	if failures[0].URL != "https://slow.example" || failures[0].OK || !strings.Contains(failures[0].Error, "latency 820ms exceeds 500ms") {
 		t.Errorf("unexpected slow result: %+v", failures[0])
 	}
-	if failures[0].IP != "2.2.2.2" || len(failures[0].Tech) != 2 || failures[0].Tech[0] != "Cloudflare" || failures[0].Tech[1] != "Next.js" {
+	if failures[0].IP != "2.2.2.2" || strings.Join(failures[0].Tech, ",") != "Next.js" {
 		t.Errorf("expected ip/tech preserved on slow result: %+v", failures[0])
 	}
 	if failures[0].Redirects != 2 || failures[0].FinalURL != "https://www.slow.example" {
 		t.Errorf("expected redirects/final_url preserved on slow result: %+v", failures[0])
+	}
+	if failures[0].TLSDaysLeft != 14 || failures[0].CDN != "Cloudflare" || failures[0].CDNLocation != "NBO" {
+		t.Errorf("expected tls/cdn preserved on slow result: %+v", failures[0])
 	}
 	if failures[1].URL != "https://failing.example" || !strings.Contains(failures[1].Error, "status 503 (expected 200)") {
 		t.Errorf("unexpected failing result: %+v", failures[1])
@@ -77,6 +80,143 @@ func TestFilterCustomThresholds(t *testing.T) {
 		if f.OK {
 			t.Errorf("expected OK=false on failure %q", f.URL)
 		}
+	}
+}
+
+func TestFilterRedirectThreshold(t *testing.T) {
+	targets, err := ParseInput([]byte(healthyJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		maxRedirects int
+		wantFailures int
+	}{
+		{-1, 0},
+		{1, 0},
+		{0, 1},
+	} {
+		failures := Filter(targets, Thresholds{
+			MaxMS:          500,
+			ExpectedStatus: 200,
+			MaxRedirects:   intPtr(tc.maxRedirects),
+		})
+		if len(failures) != tc.wantFailures {
+			t.Fatalf("MaxRedirects=%d: got %d failures, want %d: %+v", tc.maxRedirects, len(failures), tc.wantFailures, failures)
+		}
+		if tc.wantFailures == 1 {
+			if failures[0].URL != "https://beta.example" || !strings.Contains(failures[0].Error, "redirects 1 exceeds 0") {
+				t.Errorf("unexpected redirect failure: %+v", failures[0])
+			}
+			if failures[0].FinalURL != "https://www.beta.example" || failures[0].TLSDaysLeft != 10 || failures[0].CDN != "CloudFront" || failures[0].CDNLocation != "JNB" {
+				t.Errorf("expected metadata preserved on redirect failure: %+v", failures[0])
+			}
+		}
+	}
+}
+
+func TestFilterMinTLSDays(t *testing.T) {
+	targets, err := ParseInput([]byte(healthyJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		minTLSDays   int
+		wantFailures int
+	}{
+		{-1, 0},
+		{10, 0},
+		{11, 1},
+		{91, 2},
+	} {
+		failures := Filter(targets, Thresholds{
+			MaxMS:          500,
+			ExpectedStatus: 200,
+			MinTLSDays:     intPtr(tc.minTLSDays),
+		})
+		if len(failures) != tc.wantFailures {
+			t.Fatalf("MinTLSDays=%d: got %d failures, want %d: %+v", tc.minTLSDays, len(failures), tc.wantFailures, failures)
+		}
+		if tc.minTLSDays == 11 {
+			if failures[0].URL != "https://beta.example" || !strings.Contains(failures[0].Error, "tls certificate expires in 10 days (minimum 11 days)") {
+				t.Errorf("unexpected TLS failure: %+v", failures[0])
+			}
+		}
+		for _, f := range failures {
+			if !strings.Contains(f.Error, "tls certificate expires in") {
+				t.Errorf("expected TLS expiry reason, got %+v", f)
+			}
+		}
+	}
+
+	// Plain HTTP / failed connections use tls_days_left = -1 and must not flag.
+	plain := `[{"url": "http://plain.example", "final_url": "http://plain.example", "ip": "1.2.3.4", "status": 200, "latency_ms": 10, "redirects": 0, "tls_days_left": -1, "cdn": "", "cdn_location": "", "tech": [], "ok": true, "error": ""}]`
+	plainTargets, err := ParseInput([]byte(plain))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if failures := Filter(plainTargets, Thresholds{MaxMS: 500, ExpectedStatus: 200, MinTLSDays: intPtr(30)}); len(failures) != 0 {
+		t.Errorf("plain HTTP should not fail MinTLSDays, got %+v", failures)
+	}
+}
+
+func TestRunPreservesFullContract(t *testing.T) {
+	input := `[{"url": "https://expiring.example", "final_url": "https://www.expiring.example", "ip": "93.184.216.34", "status": 200, "latency_ms": 120, "redirects": 3, "tls_days_left": 5, "cdn": "Cloudflare", "cdn_location": "NBO", "tech": ["Next.js"], "ok": true, "error": ""}]`
+
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"--max-redirects", "2", "--min-tls-days", "14"}, strings.NewReader(input), &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1 (stderr: %q)", code, stderr.String())
+	}
+	var results []map[string]any
+	if err := json.Unmarshal(stdout.Bytes(), &results); err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 1 {
+		t.Fatalf("got %d results, want 1", len(results))
+	}
+	got := results[0]
+	expectedKeys := []string{
+		"url", "final_url", "ip", "status", "latency_ms", "redirects",
+		"tls_days_left", "cdn", "cdn_location", "tech", "ok", "error",
+	}
+	if len(got) != len(expectedKeys) {
+		t.Errorf("got %d JSON keys, want %d: %v", len(got), len(expectedKeys), got)
+	}
+	for _, key := range expectedKeys {
+		if _, ok := got[key]; !ok {
+			t.Errorf("missing JSON key %q", key)
+		}
+	}
+	if got["final_url"] != "https://www.expiring.example" || got["ip"] != "93.184.216.34" ||
+		got["redirects"] != float64(3) || got["tls_days_left"] != float64(5) ||
+		got["cdn"] != "Cloudflare" || got["cdn_location"] != "NBO" ||
+		got["status"] != float64(200) || got["latency_ms"] != float64(120) ||
+		got["ok"] != false || got["error"] == "" {
+		t.Errorf("metadata not preserved untouched: %+v", got)
+	}
+}
+
+func TestRunRedirectAndTLSEnv(t *testing.T) {
+	t.Setenv("HEALTHGUARD_MAX_REDIRECTS", "0")
+	t.Setenv("HEALTHGUARD_MIN_TLS_DAYS", "30")
+
+	var stdout, stderr bytes.Buffer
+	code := run(nil, strings.NewReader(healthyJSON), &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1 (stderr: %q)", code, stderr.String())
+	}
+	var results []Target
+	if err := json.Unmarshal(stdout.Bytes(), &results); err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 1 {
+		t.Fatalf("got %d failures, want 1: %+v", len(results), results)
+	}
+	if results[0].URL != "https://beta.example" ||
+		!strings.Contains(results[0].Error, "redirects 1 exceeds 0") ||
+		!strings.Contains(results[0].Error, "tls certificate expires in 10 days (minimum 30 days)") {
+		t.Errorf("unexpected reasons from env thresholds: %+v", results)
 	}
 }
 
@@ -160,6 +300,34 @@ func TestRunIncludeHealthy(t *testing.T) {
 	}
 }
 
+func TestRunIncludeHealthyAnnotatesFailures(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"--include-healthy", "--max-redirects", "0", "--min-tls-days", "14"},
+		strings.NewReader(healthyJSON), &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1 (stderr: %q)", code, stderr.String())
+	}
+	var results []Target
+	if err := json.Unmarshal(stdout.Bytes(), &results); err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 2 {
+		t.Fatalf("got %d results, want 2", len(results))
+	}
+	if results[0].URL != "https://alpha.example" || !results[0].OK || results[0].CDNLocation != "NBO" {
+		t.Errorf("expected healthy first target intact, got %+v", results[0])
+	}
+	beta := results[1]
+	if beta.OK || !strings.Contains(beta.Error, "redirects 1 exceeds 0") ||
+		!strings.Contains(beta.Error, "tls certificate expires in 10 days") {
+		t.Errorf("expected annotated failure on beta, got %+v", beta)
+	}
+	if beta.FinalURL != "https://www.beta.example" || beta.IP != "93.184.216.35" ||
+		beta.TLSDaysLeft != 10 || beta.CDN != "CloudFront" || beta.CDNLocation != "JNB" {
+		t.Errorf("expected metadata untouched on beta, got %+v", beta)
+	}
+}
+
 func TestRunNoData(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := run(nil, strings.NewReader(""), &stdout, &stderr)
@@ -205,6 +373,8 @@ func TestRunVersionAndInvalidInput(t *testing.T) {
 		{nil, `{"url": "https://example.com"}`},
 		{[]string{"--max-ms", "-1"}, healthyJSON},
 		{[]string{"--expected-status", "0"}, healthyJSON},
+		{[]string{"--max-redirects", "-2"}, healthyJSON},
+		{[]string{"--min-tls-days", "-2"}, healthyJSON},
 		{[]string{"--unknown-flag"}, healthyJSON},
 	}
 	for _, tc := range cases {

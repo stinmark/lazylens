@@ -16,12 +16,15 @@ class TargetResult:
     """One entry of the shared PulsePipe JSON contract."""
 
     url: str
+    final_url: str = ""
     ip: str = ""
     status: int = 0
     latency_ms: int = 0
-    tech: list[str] = field(default_factory=list)
     redirects: int = 0
-    final_url: str = ""
+    tls_days_left: int = -1
+    cdn: str = ""
+    cdn_location: str = ""
+    tech: list[str] = field(default_factory=list)
     ok: bool = False
     error: str = ""
 
@@ -29,12 +32,15 @@ class TargetResult:
     def from_dict(cls, data: dict[str, Any]) -> TargetResult:
         return cls(
             url=_as_text(data.get("url")),
+            final_url=_as_text(data.get("final_url")),
             ip=_as_text(data.get("ip")),
             status=_as_int(data.get("status")),
             latency_ms=_as_int(data.get("latency_ms")),
-            tech=_as_text_list(data.get("tech")),
             redirects=_as_int(data.get("redirects")),
-            final_url=_as_text(data.get("final_url")),
+            tls_days_left=_as_int(data.get("tls_days_left"), -1),
+            cdn=_as_text(data.get("cdn")),
+            cdn_location=_as_text(data.get("cdn_location")),
+            tech=_as_text_list(data.get("tech")),
             ok=bool(data.get("ok", False)),
             error=_as_text(data.get("error")),
         )
@@ -99,9 +105,15 @@ def _target_lines(target: TargetResult, locations: dict[str, str]) -> list[str]:
         f"- `{url}`",
         f"  - ip: {ip}",
         f"  - location: {location_text}",
-        f"  - status: {status}; latency: {target.latency_ms}ms",
-        f"  - tech: {tech}",
     ]
+    cdn = _clean(target.cdn)
+    if cdn:
+        edge = _clean(target.cdn_location)
+        lines.append(f"  - cdn: {cdn} ({edge})" if edge else f"  - cdn: {cdn}")
+    lines.append(f"  - status: {status}; latency: {target.latency_ms}ms")
+    if target.tls_days_left >= 0:
+        lines.append(f"  - tls_days_left: {target.tls_days_left}")
+    lines.append(f"  - tech: {tech}")
     if target.redirects > 0:
         destination = _clean(target.final_url).replace("`", "'") or "unknown"
         lines.append(f"  - redirects: {target.redirects}")
@@ -116,11 +128,11 @@ def _as_text(value: Any) -> str:
     return str(value)
 
 
-def _as_int(value: Any) -> int:
+def _as_int(value: Any, fallback: int = 0) -> int:
     try:
         return int(value)
     except (TypeError, ValueError):
-        return 0
+        return fallback
 
 
 def _as_text_list(value: Any) -> list[str]:

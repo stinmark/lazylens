@@ -30,6 +30,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	input := fs.String("input", os.Getenv("HEALTHGUARD_INPUT"), "path to a pingcheck JSON file (default: stdin)")
 	maxMS := fs.Int64("max-ms", envInt64("HEALTHGUARD_MAX_MS", 500), "maximum acceptable latency in milliseconds")
 	expectedStatus := fs.Int("expected-status", envInt("HEALTHGUARD_EXPECTED_STATUS", 200), "expected HTTP status code")
+	maxRedirects := fs.Int("max-redirects", envInt("HEALTHGUARD_MAX_REDIRECTS", -1), "maximum acceptable redirect hops (-1 disables)")
+	minTLSDays := fs.Int("min-tls-days", envInt("HEALTHGUARD_MIN_TLS_DAYS", -1), "minimum acceptable days until TLS expiry (-1 disables)")
 	includeHealthy := fs.Bool("include-healthy", os.Getenv("HEALTHGUARD_INCLUDE_HEALTHY") == "1", "pass healthy targets through to stdout")
 	version := fs.Bool("version", false, "print version and exit")
 
@@ -50,6 +52,14 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	if *expectedStatus <= 0 {
 		fmt.Fprintln(stderr, "healthguard: --expected-status must be greater than 0")
+		return 1
+	}
+	if *maxRedirects < -1 {
+		fmt.Fprintln(stderr, "healthguard: --max-redirects must be -1 or greater")
+		return 1
+	}
+	if *minTLSDays < -1 {
+		fmt.Fprintln(stderr, "healthguard: --min-tls-days must be -1 or greater")
 		return 1
 	}
 
@@ -78,10 +88,16 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	failures := Filter(targets, Thresholds{MaxMS: *maxMS, ExpectedStatus: *expectedStatus})
+	thresholds := Thresholds{
+		MaxMS:          *maxMS,
+		ExpectedStatus: *expectedStatus,
+		MaxRedirects:   intPtr(*maxRedirects),
+		MinTLSDays:     intPtr(*minTLSDays),
+	}
+	failures := Filter(targets, thresholds)
 	output := failures
 	if *includeHealthy {
-		output = targets
+		output = Annotate(targets, thresholds)
 	}
 	if code := writeJSON(stdout, stderr, output); code != 0 {
 		return code
@@ -127,6 +143,8 @@ func stdinIsTerminal(stdin io.Reader) bool {
 	}
 	return info.Mode()&os.ModeCharDevice != 0
 }
+
+func intPtr(value int) *int { return &value }
 
 func envInt64(key string, fallback int64) int64 {
 	if value, err := strconv.ParseInt(os.Getenv(key), 10, 64); err == nil {
