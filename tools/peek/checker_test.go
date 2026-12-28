@@ -435,7 +435,7 @@ func TestRunCLISources(t *testing.T) {
 		{"file flag", []string{"--file", file}, "", nil},
 		{"stdin flag", []string{"--stdin"}, server.URL + "/from-stdin\n", nil},
 		{"env urls", nil, "", func(t *testing.T) {
-			t.Setenv("PINGCHECK_URLS", server.URL+"/from-env")
+			t.Setenv("PEEK_URLS", server.URL+"/from-env")
 		}},
 	}
 

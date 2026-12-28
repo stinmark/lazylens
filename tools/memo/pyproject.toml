@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "pulsepipe-digestbot"
+name = "lazylens-memo"
 version = "0.1.0"
-description = "Markdown incident digest for the PulsePipe health monitoring pipeline"
+description = "Markdown incident digest for the LazyLens health monitoring pipeline"
 requires-python = ">=3.11"
 dependencies = []
 
@@ -13,7 +13,7 @@ dependencies = []
 test = ["pytest>=7"]
 
 [project.scripts]
-digestbot = "pulsepipe_digestbot.cli:main"
+lazylens-memo = "lazylens.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

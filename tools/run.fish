@@ -1,31 +1,33 @@
 #!/usr/bin/env fish
 #
-# Local PulsePipe pipeline runner for fish shell.
+# Local LazyLens pipeline runner for fish shell.
 # Run from tools/:  fish run.fish --urls "$TARGETS" --no-geo
 #
 # All settings come from flags or the tools' environment variables
-# (PINGCHECK_URLS, PINGCHECK_TIMEOUT, PINGCHECK_CONCURRENCY,
-#  HEALTHGUARD_MAX_MS, HEALTHGUARD_EXPECTED_STATUS, WEBHOOK_URL,
-#  DIGESTBOT_NO_GEO); no targets, paths, or infrastructure are hardcoded.
+# (PEEK_URLS, PEEK_TIMEOUT, PEEK_CONCURRENCY,
+#  FLAG_MAX_MS, FLAG_EXPECTED_STATUS, FLAG_MAX_REDIRECTS,
+#  FLAG_MIN_TLS_DAYS, WEBHOOK_URL, LAZYLENS_NO_GEO);
+# no targets, paths, or infrastructure are hardcoded.
 
 set -l root (path dirname (path resolve (status --current-filename)))
-set -l ping_args
-set -l guard_args
-set -l bot_args
+set -l peek_args
+set -l flag_args
+set -l memo_args
 set -l show_json 0
 set -l include_healthy 1
 
 function usage
     echo "Usage: fish run.fish [options]"
     echo ""
-    echo "pingcheck:  --urls LIST | --file PATH | --stdin | --timeout DUR | --concurrency N"
-    echo "healthguard: --max-ms MS | --expected-status CODE | --include-healthy"
-    echo "digestbot:  --webhook URL | --no-geo"
-    echo "runner:     --incidents-only (hide healthy targets) | --show-json (raw JSON on stderr)"
-    echo "other:      --version | --help"
+    echo "peek:      --urls LIST | --file PATH | --stdin | --timeout DUR | --concurrency N"
+    echo "flag:      --max-ms MS | --expected-status CODE | --include-healthy"
+    echo "memo:      --webhook URL | --no-geo"
+    echo "runner:    --incidents-only (hide quiet targets) | --show-json (raw JSON on stderr)"
+    echo "other:     --version | --help"
     echo ""
-    echo "Environment fallbacks: PINGCHECK_URLS, PINGCHECK_TIMEOUT, PINGCHECK_CONCURRENCY,"
-    echo "HEALTHGUARD_MAX_MS, HEALTHGUARD_EXPECTED_STATUS, WEBHOOK_URL, DIGESTBOT_NO_GEO=1"
+    echo "Environment fallbacks: PEEK_URLS, PEEK_TIMEOUT, PEEK_CONCURRENCY,"
+    echo "FLAG_MAX_MS, FLAG_EXPECTED_STATUS, FLAG_MAX_REDIRECTS,"
+    echo "FLAG_MIN_TLS_DAYS, WEBHOOK_URL, LAZYLENS_NO_GEO=1"
 end
 
 while set -q argv[1]
@@ -47,10 +49,10 @@ while set -q argv[1]
             echo dev
             exit 0
         case --stdin
-            set -a ping_args "--stdin"
+            set -a peek_args "--stdin"
             set -e argv[1]
         case --no-geo
-            set -a bot_args "--no-geo"
+            set -a memo_args "--no-geo"
             set -e argv[1]
         case --show-json
             set show_json 1
@@ -74,11 +76,11 @@ while set -q argv[1]
             end
             switch $opt
                 case --urls --file --timeout --concurrency
-                    set -a ping_args $opt $val
+                    set -a peek_args $opt $val
                 case --max-ms --expected-status
-                    set -a guard_args $opt $val
+                    set -a flag_args $opt $val
                 case --webhook
-                    set -a bot_args $opt $val
+                    set -a memo_args $opt $val
             end
         case '*'
             echo "run.fish: unknown option: $opt" >&2
@@ -88,36 +90,36 @@ while set -q argv[1]
 end
 
 if test $include_healthy -eq 1
-    set -a guard_args "--include-healthy"
+    set -a flag_args "--include-healthy"
 end
 
-if set -q DIGESTBOT_NO_GEO; and test "$DIGESTBOT_NO_GEO" = "1"
-    if not contains -- "--no-geo" $bot_args
-        set -a bot_args "--no-geo"
+if set -q LAZYLENS_NO_GEO; and test "$LAZYLENS_NO_GEO" = "1"
+    if not contains -- "--no-geo" $memo_args
+        set -a memo_args "--no-geo"
     end
 end
 
 if test $show_json -eq 1
     begin
-        cd $root/pingcheck
-        go run . $ping_args
+        cd $root/peek
+        go run . $peek_args
     end | tee /dev/stderr | begin
-        cd $root/healthguard
-        go run . $guard_args
+        cd $root/flag
+        go run . $flag_args
     end | begin
-        cd $root/digestbot
-        env PYTHONPATH=src python3 -m pulsepipe_digestbot $bot_args
+        cd $root/memo
+        env PYTHONPATH=src python3 -m lazylens $memo_args
     end
 else
     begin
-        cd $root/pingcheck
-        go run . $ping_args
+        cd $root/peek
+        go run . $peek_args
     end | begin
-        cd $root/healthguard
-        go run . $guard_args
+        cd $root/flag
+        go run . $flag_args
     end | begin
-        cd $root/digestbot
-        env PYTHONPATH=src python3 -m pulsepipe_digestbot $bot_args
+        cd $root/memo
+        env PYTHONPATH=src python3 -m lazylens $memo_args
     end
 end
 exit $status

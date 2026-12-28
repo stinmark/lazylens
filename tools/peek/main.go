@@ -21,21 +21,21 @@ func main() {
 }
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("pingcheck", flag.ContinueOnError)
+	fs := flag.NewFlagSet("peek", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 
-	urlsFlag := fs.String("urls", os.Getenv("PINGCHECK_URLS"), "comma-separated target URLs")
+	urlsFlag := fs.String("urls", os.Getenv("PEEK_URLS"), "comma-separated target URLs")
 	fileFlag := fs.String("file", "", "path to a newline-delimited file of target URLs")
 	stdinFlag := fs.Bool("stdin", false, "read target URLs from stdin")
-	timeout := fs.Duration("timeout", envDuration("PINGCHECK_TIMEOUT", 5*time.Second), "per-request timeout")
-	concurrency := fs.Int("concurrency", envInt("PINGCHECK_CONCURRENCY", 5), "maximum concurrent requests")
+	timeout := fs.Duration("timeout", envDuration("PEEK_TIMEOUT", 5*time.Second), "per-request timeout")
+	concurrency := fs.Int("concurrency", envInt("PEEK_CONCURRENCY", 5), "maximum concurrent requests")
 	version := fs.Bool("version", false, "print version and exit")
 
 	if err := fs.Parse(args); err != nil {
 		return 1
 	}
 	if fs.NArg() > 0 {
-		fmt.Fprintf(stderr, "pingcheck: unexpected arguments: %v\n", fs.Args())
+		fmt.Fprintf(stderr, "peek: unexpected arguments: %v\n", fs.Args())
 		return 1
 	}
 	if *version {
@@ -43,21 +43,21 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 0
 	}
 	if *timeout <= 0 {
-		fmt.Fprintln(stderr, "pingcheck: --timeout must be greater than 0")
+		fmt.Fprintln(stderr, "peek: --timeout must be greater than 0")
 		return 1
 	}
 	if *concurrency <= 0 {
-		fmt.Fprintln(stderr, "pingcheck: --concurrency must be greater than 0")
+		fmt.Fprintln(stderr, "peek: --concurrency must be greater than 0")
 		return 1
 	}
 
 	targets, err := collectTargets(*urlsFlag, *fileFlag, *stdinFlag, stdin)
 	if err != nil {
-		fmt.Fprintf(stderr, "pingcheck: %v\n", err)
+		fmt.Fprintf(stderr, "peek: %v\n", err)
 		return 1
 	}
 	if len(targets) == 0 {
-		fmt.Fprintln(stderr, "pingcheck: no target URLs provided (use --urls, --file, or --stdin)")
+		fmt.Fprintln(stderr, "peek: no target URLs provided (use --urls, --file, or --stdin)")
 		return 1
 	}
 
@@ -67,7 +67,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	enc := json.NewEncoder(stdout)
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(results); err != nil {
-		fmt.Fprintf(stderr, "pingcheck: cannot write results: %v\n", err)
+		fmt.Fprintf(stderr, "peek: cannot write results: %v\n", err)
 		return 1
 	}
 	return 0

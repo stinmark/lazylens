@@ -1,4 +1,4 @@
-"""Allow running the package with ``python -m pulsepipe_digestbot``."""
+"""Allow running the package with ``python -m lazylens``."""
 
 from .cli import main
 

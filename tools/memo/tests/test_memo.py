@@ -1,4 +1,4 @@
-"""Unit tests for digestbot CLI, Markdown formatting, and webhook delivery."""
+"""Unit tests for lazylens-memo CLI, Markdown formatting, and webhook delivery."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import urllib.request
 
 import pytest
 
-from pulsepipe_digestbot import cli
+from lazylens import cli
 
 HEALTHY_INPUT = "[]\n"
 INCIDENT_INPUT = json.dumps(
@@ -73,7 +73,7 @@ def test_healthy_input(streams) -> None:
     code = cli.run([], stdin=stdin, stdout=stdout, stderr=stderr)
 
     assert code == 0
-    assert "All systems healthy." in stdout.getvalue()
+    assert "Nothing to report. Back to relaxing." in stdout.getvalue()
     assert stderr.getvalue() == ""
 
 
@@ -86,8 +86,8 @@ def test_incident_report(streams) -> None:
 
     assert code == 1
     report = stdout.getvalue()
-    assert "# PulsePipe Health Digest" in report
-    assert "## Incident Summary (2 affected)" in report
+    assert "# LazyLens Memo" in report
+    assert "## Flags (2 raised)" in report
     assert "`https://slow.example`" in report
     assert "ip: 203.0.113.10" in report
     assert "location: unavailable" in report
@@ -97,14 +97,14 @@ def test_incident_report(streams) -> None:
     assert "tech: Next.js" in report
     assert "redirects: 2" in report
     assert "final_url: `https://www.slow.example/landing`" in report
-    assert "issue: latency 820ms exceeds 500ms" in report
+    assert "flag: latency 820ms exceeds 500ms" in report
     assert "`https://down.example`" in report
     assert "ip: unknown" in report
     assert "status: no response; latency: 12ms" in report
     assert "tech: none detected" in report
     assert "cdn:" not in report.split("`https://down.example`")[1]
     assert "tls_days_left:" not in report.split("`https://down.example`")[1]
-    assert "issue: dial tcp: no such host" in report
+    assert "flag: dial tcp: no such host" in report
     assert stderr.getvalue() == ""
 
 
@@ -130,9 +130,9 @@ def test_healthy_target_details_shown(streams) -> None:
 
     assert code == 0
     report = stdout.getvalue()
-    assert "All systems healthy." in report
-    assert "## Healthy Targets (1)" in report
-    assert report.index("## Healthy Targets (1)") < report.index("All systems healthy.")
+    assert "Nothing to report. Back to relaxing." in report
+    assert "## All Quiet (1)" in report
+    assert report.index("## All Quiet (1)") < report.index("Nothing to report. Back to relaxing.")
     assert "`https://github.com`" in report
     assert "ip: 140.82.112.3" in report
     assert "cdn: Cloudflare (NBO)" in report
@@ -142,7 +142,7 @@ def test_healthy_target_details_shown(streams) -> None:
     assert "redirects: 1" in report
     assert "final_url: `https://github.com/`" in report
     assert "state: healthy" in report
-    assert "## Incident Summary" not in report
+    assert "## Flags" not in report
     assert stderr.getvalue() == ""
 
 
@@ -170,9 +170,9 @@ def test_mixed_healthy_and_incident_report(streams) -> None:
 
     assert code == 1
     report = stdout.getvalue()
-    assert "## Incident Summary (2 affected)" in report
-    assert "## Healthy Targets (1)" in report
-    assert "All systems healthy." not in report
+    assert "## Flags (2 raised)" in report
+    assert "## All Quiet (1)" in report
+    assert "Nothing to report. Back to relaxing." not in report
     assert "state: healthy" in report
 
 
@@ -230,7 +230,7 @@ def test_cdn_without_edge_and_tls_omitted_when_negative(streams) -> None:
 
 
 def test_parse_results_full_contract() -> None:
-    from pulsepipe_digestbot.report import parse_results
+    from lazylens.report import parse_results
 
     payload = [{
         "url": "https://example.com",
@@ -370,8 +370,8 @@ def test_webhook_failure(streams, monkeypatch: pytest.MonkeyPatch, error: Except
     )
 
     assert code == 1
-    assert "digestbot: webhook delivery failed" in stderr.getvalue()
-    assert "All systems healthy." in stdout.getvalue()
+    assert "lazylens-memo: webhook delivery failed" in stderr.getvalue()
+    assert "Nothing to report. Back to relaxing." in stdout.getvalue()
 
 
 def test_geoip_lookup_included_in_report(streams, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -467,8 +467,8 @@ def test_no_data_on_stdin(streams) -> None:
     code = cli.run([], stdin=stdin, stdout=stdout, stderr=stderr)
 
     assert code == 0
-    assert "All systems healthy." in stdout.getvalue()
-    assert stderr.getvalue().strip() == "digestbot: no incident data received on stdin; nothing to report"
+    assert "Nothing to report. Back to relaxing." in stdout.getvalue()
+    assert stderr.getvalue().strip() == "lazylens-memo: no incident data received on stdin; nothing to report"
 
 
 def test_terminal_stdin_reports_no_data(streams) -> None:
@@ -480,7 +480,7 @@ def test_terminal_stdin_reports_no_data(streams) -> None:
     code = cli.run([], stdin=TerminalStdin(), stdout=stdout, stderr=stderr)
 
     assert code == 0
-    assert "All systems healthy." in stdout.getvalue()
+    assert "Nothing to report. Back to relaxing." in stdout.getvalue()
     assert "no incident data received on stdin; nothing to report" in stderr.getvalue()
 
 
@@ -491,7 +491,7 @@ def test_missing_input_file(streams, tmp_path) -> None:
     code = cli.run(["--input", str(missing)], stdin=io.StringIO(""), stdout=stdout, stderr=stderr)
 
     assert code == 0
-    assert "All systems healthy." in stdout.getvalue()
+    assert "Nothing to report. Back to relaxing." in stdout.getvalue()
     assert "input file not found" in stderr.getvalue()
     assert "nothing to report" in stderr.getvalue()
 
@@ -506,7 +506,7 @@ def test_invalid_json_input(streams, raw: str) -> None:
 
     assert code == 1
     assert stdout.getvalue() == ""
-    assert "digestbot:" in stderr.getvalue()
+    assert "lazylens-memo:" in stderr.getvalue()
 
 
 def test_invalid_cli_usage(streams) -> None:
@@ -518,4 +518,4 @@ def test_invalid_cli_usage(streams) -> None:
         cli.run(["--unknown"], stdin=stdin, stdout=stdout, stderr=stderr)
 
     assert excinfo.value.code == 1
-    assert "digestbot: error:" in stderr.getvalue()
+    assert "lazylens-memo: error:" in stderr.getvalue()

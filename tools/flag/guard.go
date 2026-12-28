@@ -31,7 +31,7 @@ type Thresholds struct {
 	MinTLSDays     *int
 }
 
-// ParseInput decodes a pingcheck JSON array from raw bytes.
+// ParseInput decodes a peek JSON array from raw bytes.
 func ParseInput(data []byte) ([]Target, error) {
 	if strings.TrimSpace(string(data)) == "" {
 		return nil, fmt.Errorf("empty input: expected a JSON array of target results")

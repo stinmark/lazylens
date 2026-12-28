@@ -1,4 +1,4 @@
-"""Command-line interface and optional webhook delivery for digestbot."""
+"""Command-line interface and optional webhook delivery for lazylens-memo."""
 
 from __future__ import annotations
 
@@ -32,13 +32,13 @@ class _ArgumentParser(argparse.ArgumentParser):
 
 def build_parser(stderr: TextIO | None = None) -> argparse.ArgumentParser:
     parser = _ArgumentParser(
-        prog="digestbot",
-        description="Format PulsePipe healthguard results as a Markdown incident digest.",
+        prog="lazylens-memo",
+        description="Format LazyLens flag results as a Markdown memo.",
         stderr=stderr,
     )
     parser.add_argument(
         "--input",
-        help="path to a healthguard JSON file (default: stdin)",
+        help="path to a flag JSON file (default: stdin)",
     )
     parser.add_argument(
         "--webhook",
@@ -70,10 +70,10 @@ def deliver_webhook(webhook: str, content: str, stderr: TextIO) -> bool:
         with urllib.request.urlopen(request, timeout=WEBHOOK_TIMEOUT) as response:
             status = getattr(response, "status", 0)
             if status and not 200 <= status < 300:
-                print(f"digestbot: webhook returned HTTP {status}", file=stderr)
+                print(f"lazylens-memo: webhook returned HTTP {status}", file=stderr)
                 return False
     except (urllib.error.URLError, OSError) as exc:
-        print(f"digestbot: webhook delivery failed: {exc}", file=stderr)
+        print(f"lazylens-memo: webhook delivery failed: {exc}", file=stderr)
         return False
     return True
 
@@ -91,7 +91,7 @@ def lookup_geoip(ip: str, stderr: TextIO) -> str:
             body = response.read().decode("utf-8", errors="replace")
         data = json.loads(body)
     except (urllib.error.URLError, OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
-        print(f"digestbot: geoip lookup skipped for {ip}: {exc}", file=stderr)
+        print(f"lazylens-memo: geoip lookup skipped for {ip}: {exc}", file=stderr)
         return ""
     if not isinstance(data, dict) or data.get("status") != "success":
         return ""
@@ -125,7 +125,7 @@ def _stdin_is_terminal(stdin: TextIO) -> bool:
 
 def _no_data(reason: str, stdout: TextIO, stderr: TextIO) -> int:
     """Report a clean, non-alerting result when no input data is available."""
-    print(f"digestbot: {reason}; nothing to report", file=stderr)
+    print(f"lazylens-memo: {reason}; nothing to report", file=stderr)
     print(format_report([]), end="", file=stdout)
     return 0
 
@@ -163,7 +163,7 @@ def run(
     except FileNotFoundError:
         return _no_data(f"input file not found: '{args.input}'", stdout, stderr)
     except OSError as exc:
-        print(f"digestbot: cannot read input '{args.input}': {exc}", file=stderr)
+        print(f"lazylens-memo: cannot read input '{args.input}': {exc}", file=stderr)
         return 1
 
     if not raw.strip():
@@ -173,7 +173,7 @@ def run(
     try:
         results = parse_results(raw)
     except ValueError as exc:
-        print(f"digestbot: {exc}", file=stderr)
+        print(f"lazylens-memo: {exc}", file=stderr)
         return 1
 
     locations = resolve_locations(results, enabled=not args.no_geo, stderr=stderr)

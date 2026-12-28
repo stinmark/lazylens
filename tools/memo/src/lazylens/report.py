@@ -1,4 +1,4 @@
-"""Parsing and Markdown formatting for PulsePipe healthguard results."""
+"""Parsing and Markdown formatting for LazyLens memo results."""
 
 from __future__ import annotations
 
@@ -7,13 +7,13 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Sequence
 
-HEALTHY_MESSAGE = "All systems healthy."
+HEALTHY_MESSAGE = "Nothing to report. Back to relaxing."
 _WHITESPACE = re.compile(r"\s+")
 
 
 @dataclass(frozen=True)
 class TargetResult:
-    """One entry of the shared PulsePipe JSON contract."""
+    """One entry of the shared LazyLens JSON contract."""
 
     url: str
     final_url: str = ""
@@ -69,17 +69,17 @@ def format_report(
     results: Sequence[TargetResult],
     locations: dict[str, str] | None = None,
 ) -> str:
-    """Render a Markdown digest of incidents plus any healthy targets provided."""
+    """Render a Markdown memo of flagged targets plus any quiet targets provided."""
     locations = locations or {}
-    incidents = [r for r in results if not r.ok or _clean(r.error)]
-    healthy = [r for r in results if r.ok and not _clean(r.error)]
+    flagged = [r for r in results if not r.ok or _clean(r.error)]
+    quiet = [r for r in results if r.ok and not _clean(r.error)]
 
-    lines = ["# PulsePipe Health Digest", ""]
-    if incidents:
-        lines += _section(f"Incident Summary ({len(incidents)} affected)", incidents, locations)
-    if healthy:
-        lines += _section(f"Healthy Targets ({len(healthy)})", healthy, locations)
-    if not incidents:
+    lines = ["# LazyLens Memo", ""]
+    if flagged:
+        lines += _section(f"Flags ({len(flagged)} raised)", flagged, locations)
+    if quiet:
+        lines += _section(f"All Quiet ({len(quiet)})", quiet, locations)
+    if not flagged:
         lines += [HEALTHY_MESSAGE, ""]
     return "\n".join(lines).rstrip("\n") + "\n"
 
@@ -95,7 +95,7 @@ def _section(title: str, targets: Sequence[TargetResult], locations: dict[str, s
 def _target_lines(target: TargetResult, locations: dict[str, str]) -> list[str]:
     failing = not target.ok or bool(_clean(target.error))
     status = str(target.status) if target.status else "no response"
-    detail = _clean(target.error) if target.error else ("unhealthy" if not target.ok else "healthy")
+    detail = _clean(target.error) if target.error else ("flagged" if not target.ok else "healthy")
     url = _clean(target.url).replace("`", "'")
     ip = _clean(target.ip) or "unknown"
     location = _clean(locations.get(target.ip, "")) if target.ip else ""
@@ -118,7 +118,7 @@ def _target_lines(target: TargetResult, locations: dict[str, str]) -> list[str]:
         destination = _clean(target.final_url).replace("`", "'") or "unknown"
         lines.append(f"  - redirects: {target.redirects}")
         lines.append(f"  - final_url: `{destination}`")
-    lines.append(f"  - issue: {detail}" if failing else f"  - state: {detail}")
+    lines.append(f"  - flag: {detail}" if failing else f"  - state: {detail}")
     return lines
 
 

@@ -198,8 +198,8 @@ func TestRunPreservesFullContract(t *testing.T) {
 }
 
 func TestRunRedirectAndTLSEnv(t *testing.T) {
-	t.Setenv("HEALTHGUARD_MAX_REDIRECTS", "0")
-	t.Setenv("HEALTHGUARD_MIN_TLS_DAYS", "30")
+	t.Setenv("FLAG_MAX_REDIRECTS", "0")
+	t.Setenv("FLAG_MIN_TLS_DAYS", "30")
 
 	var stdout, stderr bytes.Buffer
 	code := run(nil, strings.NewReader(healthyJSON), &stdout, &stderr)
@@ -259,8 +259,8 @@ func TestRunFileInputAndEnv(t *testing.T) {
 	if err := os.WriteFile(path, []byte(healthyJSON), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("HEALTHGUARD_INPUT", path)
-	t.Setenv("HEALTHGUARD_MAX_MS", "1000")
+	t.Setenv("FLAG_INPUT", path)
+	t.Setenv("FLAG_MAX_MS", "1000")
 
 	var stdout, stderr bytes.Buffer
 	if code := run(nil, strings.NewReader(""), &stdout, &stderr); code != 0 {

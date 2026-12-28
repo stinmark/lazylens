@@ -24,22 +24,22 @@ func main() {
 }
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("healthguard", flag.ContinueOnError)
+	fs := flag.NewFlagSet("flag", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 
-	input := fs.String("input", os.Getenv("HEALTHGUARD_INPUT"), "path to a pingcheck JSON file (default: stdin)")
-	maxMS := fs.Int64("max-ms", envInt64("HEALTHGUARD_MAX_MS", 500), "maximum acceptable latency in milliseconds")
-	expectedStatus := fs.Int("expected-status", envInt("HEALTHGUARD_EXPECTED_STATUS", 200), "expected HTTP status code")
-	maxRedirects := fs.Int("max-redirects", envInt("HEALTHGUARD_MAX_REDIRECTS", -1), "maximum acceptable redirect hops (-1 disables)")
-	minTLSDays := fs.Int("min-tls-days", envInt("HEALTHGUARD_MIN_TLS_DAYS", -1), "minimum acceptable days until TLS expiry (-1 disables)")
-	includeHealthy := fs.Bool("include-healthy", os.Getenv("HEALTHGUARD_INCLUDE_HEALTHY") == "1", "pass healthy targets through to stdout")
+	input := fs.String("input", os.Getenv("FLAG_INPUT"), "path to a peek JSON file (default: stdin)")
+	maxMS := fs.Int64("max-ms", envInt64("FLAG_MAX_MS", 500), "maximum acceptable latency in milliseconds")
+	expectedStatus := fs.Int("expected-status", envInt("FLAG_EXPECTED_STATUS", 200), "expected HTTP status code")
+	maxRedirects := fs.Int("max-redirects", envInt("FLAG_MAX_REDIRECTS", -1), "maximum acceptable redirect hops (-1 disables)")
+	minTLSDays := fs.Int("min-tls-days", envInt("FLAG_MIN_TLS_DAYS", -1), "minimum acceptable days until TLS expiry (-1 disables)")
+	includeHealthy := fs.Bool("include-healthy", os.Getenv("FLAG_INCLUDE_HEALTHY") == "1", "pass healthy targets through to stdout")
 	version := fs.Bool("version", false, "print version and exit")
 
 	if err := fs.Parse(args); err != nil {
 		return 1
 	}
 	if fs.NArg() > 0 {
-		fmt.Fprintf(stderr, "healthguard: unexpected arguments: %v\n", fs.Args())
+		fmt.Fprintf(stderr, "flag: unexpected arguments: %v\n", fs.Args())
 		return 1
 	}
 	if *version {
@@ -47,30 +47,30 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 0
 	}
 	if *maxMS < 0 {
-		fmt.Fprintln(stderr, "healthguard: --max-ms must be 0 or greater")
+		fmt.Fprintln(stderr, "flag: --max-ms must be 0 or greater")
 		return 1
 	}
 	if *expectedStatus <= 0 {
-		fmt.Fprintln(stderr, "healthguard: --expected-status must be greater than 0")
+		fmt.Fprintln(stderr, "flag: --expected-status must be greater than 0")
 		return 1
 	}
 	if *maxRedirects < -1 {
-		fmt.Fprintln(stderr, "healthguard: --max-redirects must be -1 or greater")
+		fmt.Fprintln(stderr, "flag: --max-redirects must be -1 or greater")
 		return 1
 	}
 	if *minTLSDays < -1 {
-		fmt.Fprintln(stderr, "healthguard: --min-tls-days must be -1 or greater")
+		fmt.Fprintln(stderr, "flag: --min-tls-days must be -1 or greater")
 		return 1
 	}
 
 	data, err := readInput(*input, stdin)
 	var noData *noDataError
 	if errors.As(err, &noData) {
-		fmt.Fprintf(stderr, "healthguard: %s; nothing to check\n", noData.reason)
+		fmt.Fprintf(stderr, "flag: %s; nothing to check\n", noData.reason)
 		return writeJSON(stdout, stderr, []Target{})
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "healthguard: %v\n", err)
+		fmt.Fprintf(stderr, "flag: %v\n", err)
 		return 1
 	}
 	if strings.TrimSpace(string(data)) == "" {
@@ -78,13 +78,13 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if *input != "" {
 			reason = fmt.Sprintf("input file '%s' is empty", *input)
 		}
-		fmt.Fprintf(stderr, "healthguard: %s; nothing to check\n", reason)
+		fmt.Fprintf(stderr, "flag: %s; nothing to check\n", reason)
 		return writeJSON(stdout, stderr, []Target{})
 	}
 
 	targets, err := ParseInput(data)
 	if err != nil {
-		fmt.Fprintf(stderr, "healthguard: %v\n", err)
+		fmt.Fprintf(stderr, "flag: %v\n", err)
 		return 1
 	}
 
@@ -112,7 +112,7 @@ func writeJSON(stdout, stderr io.Writer, targets []Target) int {
 	enc := json.NewEncoder(stdout)
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(targets); err != nil {
-		fmt.Fprintf(stderr, "healthguard: cannot write results: %v\n", err)
+		fmt.Fprintf(stderr, "flag: cannot write results: %v\n", err)
 		return 1
 	}
 	return 0
